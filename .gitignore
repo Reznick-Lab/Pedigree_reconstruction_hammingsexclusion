@@ -1,0 +1,31 @@
+# R
+.Rhistory
+.Rapp.history
+.RData
+.Ruserdata
+*.Rproj
+.Rproj.user/
+
+# Knitr / RMarkdown outputs
+*.html
+*.pdf
+*_files/
+*_cache/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+
+# Local Claude settings
+.claude/
+
+# Raw genomic + phenotype data (not tracked; see data/README.md)
+data/*.raw
+data/*.ped
+data/*.map
+data/*.vcf
+data/*.vcf.gz
+data/*.bed
+data/*.bim
+data/*.fam
+data/*.csv

@@ -1,0 +1,801 @@
+---
+title: "Hypothesis Tests: Multiple paternity in Guppies and Least Killifish"
+author: "Mayank"
+date: "2026-02-11"
+output:
+  html_document: default
+  pdf_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r libs, echo=FALSE, warning=FALSE, message=FALSE}
+library(tidyverse)
+library(glmmTMB)
+library(emmeans)
+library(ggpattern)
+guppy_pedi <- read.csv("guppy_pedigree.csv", header = TRUE) %>%
+  mutate(species = "Poecilia reticulata") 
+
+hetandria_pedi <- read.csv("het_pedi_updated.csv", header = TRUE) %>%
+  mutate(species = "Heterandria formosa") 
+
+combined_pedi <- bind_rows(guppy_pedi, hetandria_pedi)
+```
+
+## Mating events timeline and litter birth dates
+Plot illustrating the mating events and litter births for each female in our experiment. Colored filled circles indicate the mating events and black filled squares indicate birth of a litter. 
+
+```{r rawdat, echo=FALSE, warning=FALSE}
+pedigree_long <- combined_pedi %>%
+  select(Dam_id, species, Litter_birthdate, 
+         C1_matingdate, C2_matingdate, C3_matingdate, C4_matingdate, C5_matingdate) %>%
+  distinct() %>%
+  pivot_longer(
+    cols = starts_with("C"),
+    names_to = "competition_round",
+    values_to = "mating_date"
+  ) %>%
+  mutate(
+    mating_date = as.Date(mating_date, format = "%m/%d/%y"),
+    Litter_birthdate = as.Date(Litter_birthdate, format = "%m/%d/%y"),
+    competition_round = factor(competition_round, levels = c("C1_matingdate", "C2_matingdate", "C3_matingdate", "C4_matingdate", "C5_matingdate"))
+  )
+
+# Plot
+ggplot(pedigree_long, aes(x = mating_date, y = Dam_id)) +
+  geom_point(aes(color = competition_round), size = 1, alpha = 0.7) +
+  geom_point(aes(x = Litter_birthdate), color = "black", size = 1, shape = 15, show.legend = FALSE) +
+  geom_line(aes(group = Dam_id), color = "gray50", linewidth = 0.3, alpha = 0.5) +
+  facet_wrap(~ species, scales = "free_y", nrow = 2) +
+  scale_color_manual(
+    values = c("C1_matingdate" = "#e41a1c",
+               "C2_matingdate" = "#377eb8",
+               "C3_matingdate" = "#4daf4a",
+               "C4_matingdate" = "#984ea3",
+               "C5_matingdate" = "#ff7f00"),
+    labels = c("C1_matingdate" = "C1", "C2_matingdate" = "C2", "C3_matingdate" = "C3",
+               "C4_matingdate" = "C4", "C5_matingdate" = "C5"),
+    name = "Competition Round"
+  ) +
+  labs(
+    x = "Date",
+    y = "Female ID",
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.y = element_text(size = 8),
+    axis.text.x = element_text(angle = 45, hjust = 1, size = 9),
+    panel.border = element_rect(color = "black", fill = NA, linewidth = 0.5),
+    panel.grid.major.y = element_blank(),
+    panel.grid.minor = element_blank(),
+    legend.position = "bottom"
+  )
+
+```
+
+
+## Do *Heterandria formosa* females have higher number of unique sires (in comparison to *Poecilia reticulata*) represented in offspring pool?
+
+We use GLMM with a binomial family of distribution to test if *Heterandria formosa* females have a significantly higher number of unique sires when compared to *Poecilia reticulata*.
+Before constructing the glmm we will filter our data to only include litters that were born after the last competitor mated.
+
+```{r datafiltering, echo=TRUE}
+# datafiltering to select post c5 litters
+combined_pedi_filtered <- combined_pedi %>%
+  mutate(
+    C5_matingdate = as.Date(C5_matingdate, format = "%m/%d/%y"),
+    Litter_birthdate = as.Date(Litter_birthdate, format = "%m/%d/%y"),
+    days_post_C5 = as.numeric(Litter_birthdate - C5_matingdate)
+  ) %>%
+  filter(
+    Litter_birthdate >= C5_matingdate,
+  )
+
+# GLMM analysis for main manuscript
+# Creating female level data with filtering out females with only single litter sampled
+female_level <- combined_pedi_filtered %>%
+  filter(!is.na(Dam_id), !is.na(Sire_id)) %>%
+  group_by(species, Dam_id) %>%
+  summarise(
+    n_sires = n_distinct(Sire_id),
+    n_offspring = n(),
+    .groups = "drop"
+  ) %>%
+  filter(n_offspring >= 10) # also dropping litters with very small litter sizes
+
+```
+
+GLMM where each mating outcome which resulted in offspring was considered a success and mating events which did not result in any offspring were considered a failure. Dam id was modelled as a random intercept and species identity was modeled as a fixed effect. 
+
+```{r glmm1, echo=TRUE}
+m_sires <- glmmTMB(
+  cbind(n_sires, 6 - n_sires) ~ species + offset(log(n_offspring)) + (1|Dam_id),
+  family = binomial,
+  data = female_level
+)
+summary(m_sires)
+anova <- car::Anova(m_sires, type = 3)
+emmeans <- emmeans(m_sires, ~ species, type = "response")
+anova
+emmeans
+
+```
+
+We see a significant effects of species identity. Following is a helpful visualization which illustrates our glmm results.
+
+```{r glmm1plot, echo=FALSE}
+ggplot(
+  female_level,
+  aes(
+    x = species,
+    y = n_sires / 6,
+    color = species
+  )
+) +
+  geom_boxplot(width = 0.07, alpha = 0.5) +
+  geom_violin(aes(), alpha = 0.3) +
+  geom_jitter(height = 0.01, alpha = 0.6, size = 0.8) +
+  stat_smooth(
+    method = "glm",
+    method.args = list(family = binomial),
+    aes(weight = 6),
+    se = FALSE,
+    linewidth = 0.8
+  ) +
+  scale_color_viridis_d(option = "magma", end = 0.55) +
+  labs(
+    y = "Proportion of sires (out of 6) represented in offspring pool"
+  ) +
+  theme_minimal()
+
+library(ggpattern)
+
+ggplot(female_level, aes(x = n_sires, pattern = species)) +
+  geom_histogram_pattern(
+    binwidth = 1, boundary = 0.5,
+    color = "black", fill = "black",
+    pattern_fill = "white", pattern_color = "white",
+    pattern_density = 0.4, pattern_spacing = 0.02,
+    position = position_dodge(width = 1.0)
+  ) +
+  scale_pattern_manual(values = c("none", "crosshatch")) +
+  labs(
+    x = "Number of unique sires per female (out of 6)",
+    y = "Number of females",
+    pattern = "Species"
+  ) +
+  theme_minimal() +
+  theme(legend.key = element_rect(fill = "black"))
+```
+
+
+## Multiple paternity within a litter with species as a fixed effect
+We calculated litter level summary for both species and analyzed number of unique sires within a litter as a response variable using a generalized linear mixed model. Since number of unique sires is not strictly count data and is mathematically bounded between 1 and 6, we used negative binomial family of distribution in our glmm. Following code chunks summarizes unique sires per litter and produces a glmm output. 
+
+```{r withinlitter, echo = TRUE}
+litter_level <- combined_pedi_filtered %>%
+  filter(!is.na(Dam_id), !is.na(Sire_id)) %>%
+  group_by(species, Dam_id, Litter_birthdate) %>%
+  summarise(
+    n_sires = n_distinct(Sire_id),
+    n_offspring = n(),
+    .groups = "drop"
+  )
+
+# GLMM with Poisson link
+m_litter_sires <- glmmTMB(
+  cbind(n_sires, 6 - n_sires) ~ species + offset(n_offspring)+(1|Dam_id),
+  family = binomial,
+  data = litter_level
+)
+summary(m_litter_sires)
+
+```
+
+
+The results of our glmm suggest that number of unique sires per litter  differ significantly between species. Following graph illustrates the model results using boxplot and an overlay of probability density of our response variable. 
+
+```{r glmm2plot, echo= TRUE}
+ggplot(litter_level, aes(x = species, y = n_sires/6, color = species)) +
+  geom_boxplot(width = 0.07, alpha = 0.5) +
+  geom_violin(aes(), alpha = 0.3) +
+  geom_jitter(width = 0.2, height = 0.1, alpha = 0.6, size = 0.8)  +
+  scale_color_viridis_d(option = "magma", end = 0.55) +
+  labs(
+    x = "Species",
+    y = "Proportion of sires (out of 6) per litter",
+    color = "Species"
+  ) +
+  theme_minimal()
+```
+
+One additional result which was highlighted when we inspect raw data is the relationship between number of offspring in a litter (litter size) versus unique number of sires in a litter. Bigger litter sizes tended to have higher unique number of sires per litter
+
+```{r glmmextraplot, echo=TRUE}
+ggplot(litter_level, aes(x = n_offspring, y = n_sires, color = species)) +
+  geom_jitter(width = 0.2, height = 0.1, alpha = 0.6, size = 0.8) +
+  stat_smooth(
+    method = "glm",
+    method.args = list(family = "poisson"),
+    se = FALSE,
+    linewidth = 0.8
+  ) +
+  scale_color_viridis_d(option = "magma", end = 0.55) +
+  labs(
+    x = "Offspring per litter",
+    y = "Number of unique sires per litter",
+    color = "Species"
+  ) +
+  theme_minimal()
+ggplot(litter_level, aes(x = n_sires, fill = species)) +
+  geom_histogram(
+    binwidth = 1, boundary = 0.5, color = "white",
+    position = position_dodge(width = 0.9)
+  ) +
+  scale_x_continuous(breaks = 1:6, limits = c(0.5, 6.5)) +
+  scale_fill_viridis_d(option = "magma", end = 0.55) +
+  labs(
+    x = "Number of unique sires per litter (out of 6)",
+    y = "Number of litters",
+    fill = "Species"
+  ) +
+  theme_minimal()
+```
+
+## Multiple paternity across different temporal stages
+We assessed multiple paternity per litter across two different temporal categories, 1) Litters born after 25 - 40 of last competitor mating event, 2) Litters born after the 25 - 40 time period, which would represent litters that were initialized with stored sperm. 
+
+We used similar modelling approach as our within litter analysis with an additional fixed effect of litter temporal category. Following are our glmm results, including multiple comparisons with bonferroni corrections.
+
+```{r temporaldat, echo=FALSE}
+combined_pedi_temporalanalysis <- combined_pedi %>%
+  mutate(
+    C5_matingdate = as.Date(C5_matingdate, format = "%m/%d/%y"),
+    Litter_birthdate = as.Date(Litter_birthdate, format = "%m/%d/%y"),
+    days_post_C5 = as.numeric(Litter_birthdate - C5_matingdate),
+    paternity_temporal_category = case_when(
+      days_post_C5 < 25 ~ "Less than 6 expected sires",
+      days_post_C5 >= 25 & days_post_C5 < 40 ~ "Litters born 25-40 days post C5 mating",
+      days_post_C5 >= 45 ~ "Sperm storage",
+      TRUE ~ NA_character_
+    )
+  )
+
+litter_level_temporal <- combined_pedi_temporalanalysis %>%
+  filter(!is.na(Dam_id), !is.na(Sire_id)) %>%
+  group_by(species, Dam_id, Litter_birthdate) %>%
+  summarise(
+    n_sires = n_distinct(Sire_id),
+    n_offspring = n(),
+    days_post_C5 = first(days_post_C5),
+    paternity_temporal_category = first(paternity_temporal_category),
+    .groups = "drop"
+  ) %>%
+  filter(!is.na(paternity_temporal_category)) %>%
+  filter(paternity_temporal_category != "Less than 6 expected sires")
+
+
+```
+
+```{r temporaldat_modified}
+combined_pedi_temporalanalysis <- combined_pedi %>%
+  mutate(
+    C5_matingdate = as.Date(C5_matingdate, format = "%m/%d/%y"),
+    Litter_birthdate = as.Date(Litter_birthdate, format = "%m/%d/%y"),
+    days_post_C5 = as.numeric(Litter_birthdate - C5_matingdate)
+  )
+
+# Litter-level summary. has_C5 flags whether the C5 male sired any offspring
+# in the litter (Competitor_order == "C5" on at least one genotyped offspring).
+litter_level_temporal <- combined_pedi_temporalanalysis %>%
+  filter(!is.na(Dam_id), !is.na(Sire_id)) %>%
+  group_by(species, Dam_id, Litter_birthdate) %>%
+  summarise(
+    n_sires = n_distinct(Sire_id),
+    n_offspring = n(),
+    days_post_C5 = first(days_post_C5),
+    has_C5 = any(Competitor_order == "C5"),
+    .groups = "drop"
+  )
+
+# Species-specific assignment of the "Non sperm storage litters" category.
+#   Poecilia reticulata: the FIRST litter (earliest) born 25-45 days post C5.
+#   Heterandria formosa: the FIRST litter (earliest) in which the C5 male
+#                        appears, provided it was born within 45 days of C5.
+# Both per-female flags are computed for all rows; each is used for one species.
+litter_level_temporal <- litter_level_temporal %>%
+  group_by(species, Dam_id) %>%
+  arrange(Litter_birthdate, .by_group = TRUE) %>%
+  mutate(
+    is_first_C5 = {
+      idx <- which(has_C5)
+      flag <- rep(FALSE, n())
+      if (length(idx) > 0) flag[idx[1]] <- TRUE
+      flag
+    },
+    is_first_window = {
+      idx <- which(days_post_C5 >= 25 & days_post_C5 <= 45)
+      flag <- rep(FALSE, n())
+      if (length(idx) > 0) flag[idx[1]] <- TRUE
+      flag
+    },
+    paternity_temporal_category = case_when(
+      # Poecilia reticulata: first litter born 25-45 days post C5; rest = storage
+      species == "Poecilia reticulata" & days_post_C5 < 25 ~ "Less than 6 expected sires",
+      species == "Poecilia reticulata" & is_first_window   ~ "Litters fertilized from fresh sperm transfer",
+      species == "Poecilia reticulata"                     ~ "Litters fertilized from stored sperm",
+      # Heterandria formosa: first litter containing the C5 male (within 45 days)
+      days_post_C5 < 25                  ~ "Less than 6 expected sires",
+      is_first_C5 & days_post_C5 <= 45   ~ "Litters fertilized from fresh sperm transfer",
+      TRUE                               ~ "Litters fertilized from stored sperm"
+    )
+  ) %>%
+  ungroup() %>%
+  filter(!is.na(paternity_temporal_category)) %>%
+  filter(paternity_temporal_category != "Less than 6 expected sires")
+```
+
+```{r temporalstage, echo = TRUE}
+m_temporal <- glmmTMB(
+  cbind(n_sires, 6 - n_sires) ~ species + log(n_offspring) + paternity_temporal_category + (1 | Dam_id),
+  family = binomial,
+  data = litter_level_temporal) 
+
+summary(m_temporal)
+emm_temporal <- emmeans(
+  m_temporal,
+  ~ species | paternity_temporal_category, adjust = "bonferroni")
+
+pairs(emm_temporal)
+```
+
+Plot illustrating multiple paterntiy differences accross different temporal categories
+
+```{r temporalplot, echo=TRUE}
+ggplot(
+  litter_level_temporal,
+  aes(
+    x = species,
+    y = n_sires/6,
+    color = species
+  )
+) +  geom_violin(aes(), alpha = 0.3) +
+
+  geom_jitter(width = 0.15, alpha = 0.5, size = 0.8) +
+  stat_summary(
+    fun = mean,
+    geom = "point",
+    size = 3
+  ) +
+  stat_summary(
+    fun.data = mean_cl_boot,
+    geom = "errorbar",
+    width = 0.2,
+    linewidth = 0.7
+  ) +
+  facet_wrap(~ paternity_temporal_category,
+           labeller = labeller(paternity_temporal_category = c(
+             "Sperm storage" = "Litters born >40 days post C5 mating"
+           ))) +
+  scale_color_viridis_d(option = "magma", end = 0.55) +
+  labs(
+    x = "Species",
+    y = "Proportion of sires (out of 6) per litter",
+    color = "Species"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+ggplot(litter_level_temporal, aes(x = n_sires, pattern = species)) +
+  geom_histogram_pattern(
+    binwidth = 1, boundary = 0.5,
+    color = "black", fill = "black",
+    pattern_fill = "white", pattern_color = "white",
+    pattern_density = 0.4, pattern_spacing = 0.02
+  ) +
+  scale_pattern_manual(values = c("none", "crosshatch")) +
+  facet_grid(species ~ paternity_temporal_category) +
+  scale_x_continuous(breaks = 1:6, limits = c(0.5, 6.5)) +
+  labs(
+    x = "Number of unique sires per litter (out of 6)",
+    y = "Number of litters"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+# Last male sperm precedence across different temporal stages
+
+```{r lmsp, echo=FALSE}
+valid_competitors <- c("C1", "C2", "C3", "C4", "C5")
+last_male_per_litter <- read.csv("litter_level_temporal.csv") %>%
+  filter(last_competitor != "Sib")
+
+last_male_data <- combined_pedi %>%
+  mutate(
+    Litter_birthdate = as.Date(Litter_birthdate, format = "%m/%d/%y")
+  ) %>%
+  filter(
+    !is.na(Dam_id),
+    !is.na(Sire_id),
+    !is.na(Litter_birthdate),
+    Competitor_order %in% valid_competitors
+  ) %>%
+  left_join(
+    last_male_per_litter %>%
+      mutate(Litter_birthdate = as.Date(Litter_birthdate, format = "%m/%d/%y")),
+    by = c("Dam_id", "Litter_birthdate")
+  ) %>%
+  mutate(
+    is_last_male = as.integer(Competitor_order == last_competitor)
+  )
+
+```
+
+We scored all the offspring that were sired by the last male as '1' and the offspring that were sired by any other males as '0' to construct our binomial response variable. The null hypothesis in our analysis is that each male is equally likely to sire offspring in a litter or in other words there is no last male sperm precedence. Our alternative hypothesis was that last competitor has advantage and sires significantly higher offspring. We tested our alternative hypothesis using binomial tests with probability of success (probabality that last male is the sire) set to 1/6. 
+
+```{r binom, echo = TRUE}
+last_male_data_filtered <- last_male_data %>%
+  filter(paternity_temporal_category != "Less than 6 expected sires")
+# poecilia reticulata
+guppy_data <- last_male_data_filtered %>% filter(species.y == unique(species.y)[1])
+binom.test(sum(guppy_data$is_last_male, na.rm = TRUE), nrow(guppy_data), 
+           p = 1/6, alternative = "greater")
+
+# heterandria formosa
+hformosa_data <- last_male_data_filtered %>% filter(species.y == unique(species.y)[2])
+binom.test(sum(hformosa_data$is_last_male, na.rm = TRUE), nrow(hformosa_data), 
+           p = 1/6, alternative = "greater")
+
+
+```
+
+```{r lmspplot, echo=FALSE}
+# Updated function with filtering
+test_last_male_precedence <- function(sp_data, species_name) {
+  # Remove "Less than 6 expected sires" category
+  sp_data_filtered <- sp_data %>%
+    filter(paternity_temporal_category != "Less than 6 expected sires")
+  
+  # Null model
+  m_null <- glmmTMB(
+    is_last_male ~ 1 + (1 | Dam_id / Litter_birthdate),
+    family = binomial,
+    data = sp_data_filtered
+  )
+  
+  # Full model
+  m_temporal <- glmmTMB(
+    is_last_male ~ paternity_temporal_category + (1 | Dam_id / Litter_birthdate),
+    family = binomial,
+    data = sp_data_filtered
+  )
+  
+  # LRT
+  lrt <- anova(m_null, m_temporal)
+  
+  # Plot data with renamed categories
+  plot_dat <- sp_data_filtered %>%
+    group_by(Dam_id, Litter_birthdate, paternity_temporal_category) %>%
+    summarise(
+      p_last = mean(is_last_male),
+      .groups = "drop"
+    ) %>%
+    filter(!is.na(paternity_temporal_category)) %>%
+    mutate(
+      paternity_temporal_category = recode(
+        paternity_temporal_category,
+        "6 expected sires" = "Litters born 25-40 days post C5 mating",
+        "Sperm storage" = "Litters born >40days post C5 mating"
+      ),
+      paternity_temporal_category = factor(
+        paternity_temporal_category,
+        levels = c("Litters born 25-40 days post C5 mating", "Litters born >40days post C5 mating")
+      )
+    )
+  
+  # Create plot
+  plot <- ggplot(plot_dat, aes(x = paternity_temporal_category, y = p_last)) +
+    geom_jitter(width = 0.05, height = 0, alpha = 0.5) +
+    geom_boxplot(width = 0.2, alpha = 0.5) +
+    geom_violin(aes(), alpha = 0.3) +
+    geom_hline(yintercept = 1/6, linetype = "dashed", color = "red") +
+    labs(
+      y = "Proportion of offspring sired by last male",
+      x = "Paternity temporal category",
+      title = paste("", species_name)
+    ) +
+    theme_minimal()
+  
+  return(
+    list(
+      species = species_name,
+      m_null = m_null,
+      m_temporal = m_temporal,
+      lrt = lrt,
+      plot = plot
+    )
+  )
+}
+```
+
+```{r plot, echo=TRUE}
+# Run for each species
+results_sp1 <- test_last_male_precedence(guppy_data, "Poecilia reticulata")
+results_sp2 <- test_last_male_precedence(hformosa_data, "Heterandria formosa")
+
+# View results
+results_sp1$plot
+results_sp2$plot
+results_sp1$lrt
+results_sp2$lrt
+```
+
+
+
+# revised last male sperm precedence analysis
+```{r lmsp}
+parse_date <- function(x) as.Date(x, format = "%m/%d/%y")
+  GEST_MIN <- 25; GEST_MAX <- 45      # conception window (days), widened to absorb the gap
+  STORAGE_MIN <- 45                   # sperm storage = strictly > 45 d post C5
+
+  het <- read.csv("het_pedi_updated.csv") %>% mutate(species = "Heterandria formosa")
+
+  off <- het %>%
+    mutate(across(c(Litter_birthdate, C1_matingdate, C2_matingdate,
+                    C3_matingdate, C4_matingdate, C5_matingdate), parse_date)) %>%
+    filter(!is.na(Dam_id), !is.na(Litter_birthdate))
+
+  # litter x competitor: window match (25-45 d) + offspring that competitor sired
+  litter_comp <- off %>%
+    pivot_longer(c(C1_matingdate, C2_matingdate, C3_matingdate,
+                   C4_matingdate, C5_matingdate),
+                 names_to = "comp", values_to = "mating") %>%
+    mutate(comp = sub("_matingdate", "", comp),
+           comp_n = as.integer(sub("C", "", comp)),
+           days = as.numeric(Litter_birthdate - mating),
+           window_match = !is.na(days) & days >= GEST_MIN & days <= GEST_MAX) %>%
+    group_by(Dam_id, Litter_birthdate, comp, comp_n) %>%
+    summarise(window_match = any(window_match),
+              sired_by_comp = sum(Competitor_order == comp), .groups = "drop")
+
+  litter_tot <- off %>%
+    group_by(Dam_id, Litter_birthdate) %>%
+    summarise(n_off = n(),
+              n_sib = sum(Competitor_order %in% c("Sib", "Sib/C1")),
+              days_post_C5 = as.numeric(first(Litter_birthdate) - first(C5_matingdate)),
+              C5_sired = sum(Competitor_order == "C5"), .groups = "drop")
+
+  # --- Conception-window litters ---
+  window_matches <- litter_comp %>% filter(window_match)
+  focal <- window_matches %>%
+    group_by(Dam_id, Litter_birthdate) %>%
+    # highest competitor that sired >=1; if none sired, highest competitor in window
+    summarise(last_male_n = if (any(sired_by_comp >= 1)) max(comp_n[sired_by_comp >= 1])
+                            else max(comp_n), .groups = "drop") %>%
+    left_join(window_matches, by = c("Dam_id", "Litter_birthdate")) %>%
+    filter(comp_n == last_male_n) %>%
+    transmute(Dam_id, Litter_birthdate,
+              last_male = comp, last_male_n, k_last = sired_by_comp)
+
+  conception <- focal %>%
+    left_join(litter_tot, by = c("Dam_id", "Litter_birthdate")) %>%
+    filter(is.na(days_post_C5) | days_post_C5 <= STORAGE_MIN) %>%  # storage handled separately
+    filter(n_off > n_sib) %>%                                      # drop entirely-Sib litters
+    mutate(temporal_category = "Putative fresh sperm litters", null_p = 1 / (last_male_n + 1))
+
+  # --- Sperm-storage litters (> 45 d post C5) ---
+  storage <- litter_tot %>%
+    filter(!is.na(days_post_C5), days_post_C5 > STORAGE_MIN, n_off > n_sib) %>%
+    transmute(Dam_id, Litter_birthdate,
+              last_male = "C5", last_male_n = 5, k_last = C5_sired,
+              n_off, n_sib, days_post_C5, C5_sired,
+              temporal_category = "Putative stored sperm litters", null_p = 1 / 6)
+
+  litter_lmsp <- bind_rows(conception, storage) %>%
+    mutate(temporal_category = factor(temporal_category,
+              levels = c("Putative fresh sperm litters", "Putative stored sperm litters")),
+           prop_last = k_last / n_off)
+
+  table(litter_lmsp$temporal_category)
+
+```
+```{r lmsp_plotstat}
+    m_lmsp <- glmmTMB(cbind(k_last, n_off - k_last) ~ temporal_category +
+                      offset(qlogis(null_p)) + (1 | Dam_id),
+                    family = binomial, data = litter_lmsp)
+  car::Anova(m_lmsp)
+
+  # Per-level: each last male tested against ITS OWN fair-raffle null.
+  litter_lmsp <- litter_lmsp %>%
+    mutate(last_male_grp = factor(paste(temporal_category, last_male, sep = " — ")))
+
+  m_level <- glmmTMB(cbind(k_last, n_off - k_last) ~ 0 + last_male_grp +
+                       offset(qlogis(null_p)) + (1 | Dam_id),
+                     family = binomial, data = litter_lmsp)
+
+  # one-sided test that the boost above each null is > 0
+  p_vs_null <- emmeans(m_level, ~ last_male_grp, offset = 0) %>%
+    summary(infer = c(FALSE, TRUE), null = 0, side = ">") %>%
+    as.data.frame() %>%
+    select(last_male_grp, p_vs_null = p.value)
+
+  level_table <- litter_lmsp %>%
+    group_by(temporal_category, last_male, null_p, last_male_grp) %>%
+    summarise(n_litters = n(), n_offspring = sum(n_off), k_sired = sum(k_last),
+              obs_prop = sum(k_last) / sum(n_off),
+              mean_litter_prop = mean(prop_last), .groups = "drop") %>%
+    left_join(p_vs_null, by = "last_male_grp") %>%
+    mutate(p_adj_bonf = p.adjust(p_vs_null, method = "bonferroni")) %>%
+    select(temporal_category, last_male, n_litters, n_offspring, k_sired,
+           null_p, obs_prop, mean_litter_prop, p_vs_null, p_adj_bonf) %>%
+    arrange(temporal_category, last_male)
+  level_table
+
+  mako5 <- viridisLite::mako(5, end = 0.8)
+  names(mako5) <- c("C1", "C2", "C3", "C4", "C5")
+
+  fresh <- filter(litter_lmsp, temporal_category == "Putative fresh sperm litters")
+  stor  <- filter(litter_lmsp, temporal_category == "Putative stored sperm litters")
+  fresh_nulls <- distinct(fresh, last_male, null_p)
+
+  # top: one facet per last male; neutral bars, colored + labeled null lines
+  p_top <- ggplot(fresh, aes(prop_last)) +
+    geom_histogram(binwidth = 0.1, boundary = 0, fill = "grey80", color = "grey50") +
+    geom_vline(data = fresh_nulls, aes(xintercept = null_p, color = last_male),
+               linetype = "dashed", linewidth = 0.9, show.legend = FALSE) +
+    geom_text(data = fresh_nulls,
+              aes(x = null_p, y = Inf, label = sprintf("%.2f", null_p), color = last_male),
+              vjust = 1.4, hjust = -0.12, size = 3, show.legend = FALSE) +
+    facet_wrap(~ last_male, nrow = 1, axes = "all") +
+    scale_color_manual(values = mako5) +
+    scale_x_continuous(breaks = c(0, 0.5, 1)) +
+    labs(x = "Proportion of litter sired by last male", y = "No. of litters",
+         title = "Putative fresh sperm litters (by last male)") +
+    theme_bw() + theme(plot.title = element_text(size = 11),
+                        strip.background = element_rect(fill = "grey85", color = "grey40"),
+                        strip.text = element_text(face = "bold"),
+                        panel.border = element_rect(color = "grey40", fill = NA))
+  # bottom: sperm storage, full width; null line matches C5's color
+  p_bot <- ggplot(stor, aes(prop_last)) +
+    geom_histogram(binwidth = 0.1, boundary = 0, fill = "grey80", color = "grey50") +
+    geom_vline(xintercept = 1/6, color = mako5["C5"], linetype = "dashed", linewidth = 0.9) +
+    annotate("text", x = 1/6, y = Inf, label = sprintf("%.2f", 1/6),
+             color = mako5["C5"], vjust = 1.4, hjust = -0.12, size = 3) +
+    labs(x = "Proportion of litter sired by last male", y = "No. of litters",
+         title = "Putative stored sperm litters (last male = C5)") +
+     scale_x_continuous(breaks = c(0, 0.5, 1), limits = c(0, 1)) +
+    theme_bw() + theme(plot.title = element_text(size = 11),
+                        strip.background = element_rect(fill = "grey85", color = "grey40"),
+                        strip.text = element_text(face = "bold"),
+                        panel.border = element_rect(color = "grey40", fill = NA))
+
+p_com <-  (p_top / p_bot) + plot_layout(heights = c(1, 0.55)) +
+    plot_annotation(caption = "Dashed line indicates fair raffle expectation for each temporal category",
+    title = "Heterandria formosa")
+```
+
+
+# guppy last male sperm precedence analysis
+```{r guppy}
+parse_date <- function(x) as.Date(x, format = "%m/%d/%y")
+
+STORAGE_MIN <- 45               # sperm storage = strictly > 45 d post C5
+
+guppy <- read.csv("guppy_pedigree.csv") %>% mutate(species = "Poecilia reticulata")
+
+off <- guppy %>%
+  mutate(across(c(Litter_birthdate, C1_matingdate, C2_matingdate,
+                  C3_matingdate, C4_matingdate, C5_matingdate), parse_date)) %>%
+  filter(!is.na(Dam_id), !is.na(Litter_birthdate))
+# Per-litter totals.
+# n_off includes Sib/Ambiguous offspring in the denominator (mirrors the
+# Heterandria treatment); only entirely-Sib litters are dropped (n_off > n_sib).
+litter_tot <- off %>%
+  group_by(Dam_id, Litter_birthdate) %>%
+  summarise(n_off = n(),
+            n_sib = sum(Competitor_order %in% c("Sib", "Ambigious")),
+            days_post_C5 = as.numeric(first(Litter_birthdate) - first(C5_matingdate)),
+            C1_sired = sum(Competitor_order == "C1"),
+            C5_sired = sum(Competitor_order == "C5"),
+            .groups = "drop")
+
+litter_class <- litter_tot %>%
+  filter(n_off > n_sib) %>%                      # drop entirely Sib/Ambiguous litters
+  mutate(
+    last_male = case_when(
+      is.na(days_post_C5) ~ NA_character_,        # no C5 mating date -> dropped
+      days_post_C5 < 0    ~ "C1",                 # born before C5 mating
+      TRUE                ~ "C5"),                # C4 + C5 fresh and sperm storage all -> C5
+    temporal_category = case_when(
+      is.na(last_male)           ~ NA_character_,
+      days_post_C5 > STORAGE_MIN ~ "Putative stored sperm litters",
+      TRUE                       ~ "Putative fresh sperm litters"))
+
+litter_lmsp <- litter_class %>%
+  filter(!is.na(last_male)) %>%
+  mutate(
+    last_male_n = as.integer(sub("C", "", last_male)),
+    k_last = case_when(last_male == "C1" ~ C1_sired,
+                       last_male == "C5" ~ C5_sired),
+    null_p = 1 / (last_male_n + 1),            # C1=1/2, C5=1/6
+    temporal_category = factor(temporal_category,
+        levels = c("Putative fresh sperm litters", "Putative stored sperm litters")),
+    prop_last = k_last / n_off)
+
+table(litter_lmsp$temporal_category)
+m_lmsp <- glmmTMB(cbind(k_last, n_off - k_last) ~ temporal_category +
+                    offset(qlogis(null_p)) + (1 | Dam_id),
+                  family = binomial, data = litter_lmsp)
+car::Anova(m_lmsp)
+
+# Per-level: each last male tested against ITS OWN fair-raffle null.
+litter_lmsp <- litter_lmsp %>%
+  mutate(last_male_grp = factor(paste(temporal_category, last_male, sep = " — ")))
+
+m_level <- glmmTMB(cbind(k_last, n_off - k_last) ~ 0 + last_male_grp +
+                     offset(qlogis(null_p)) + (1 | Dam_id),
+                   family = binomial, data = litter_lmsp)
+
+p_vs_null <- emmeans(m_level, ~ last_male_grp, offset = 0) %>%
+  summary(infer = c(FALSE, TRUE), null = 0, side = ">") %>%
+  as.data.frame() %>%
+  select(last_male_grp, p_vs_null = p.value)
+
+level_table <- litter_lmsp %>%
+  group_by(temporal_category, last_male, null_p, last_male_grp) %>%
+  summarise(n_litters = n(), n_offspring = sum(n_off), k_sired = sum(k_last),
+            obs_prop = sum(k_last) / sum(n_off),
+            mean_litter_prop = mean(prop_last), .groups = "drop") %>%
+  left_join(p_vs_null, by = "last_male_grp") %>%
+  mutate(p_adj_bonf = p.adjust(p_vs_null, method = "bonferroni")) %>%
+  select(temporal_category, last_male, n_litters, n_offspring, k_sired,
+         null_p, obs_prop, mean_litter_prop, p_vs_null, p_adj_bonf) %>%
+  arrange(temporal_category, last_male)
+level_table
+```
+ 
+```{r lmspguppyplot}
+mako5 <- viridisLite::mako(5, end = 0.8)
+names(mako5) <- c("C1", "C2", "C3", "C4", "C5")
+fresh <- filter(litter_lmsp, temporal_category == "Putative fresh sperm litters")
+stor  <- filter(litter_lmsp, temporal_category == "Putative stored sperm litters")
+fresh_nulls <- distinct(fresh, last_male, null_p)
+
+# top: one facet per last male; neutral bars, colored + labeled null lines
+p_top <- ggplot(fresh, aes(prop_last)) +
+  geom_histogram(binwidth = 0.1, boundary = 0, fill = "grey80", color = "grey50") +
+  geom_vline(data = fresh_nulls, aes(xintercept = null_p, color = last_male),
+             linetype = "dashed", linewidth = 0.9, show.legend = FALSE) +
+  geom_text(data = fresh_nulls,
+            aes(x = null_p, y = Inf, label = sprintf("%.2f", null_p), color = last_male),
+            vjust = 1.4, hjust = -0.12, size = 3, show.legend = FALSE) +
+  facet_wrap(~ last_male, nrow = 1) +
+  scale_color_manual(values = mako5) +
+  scale_x_continuous(breaks = c(0, 0.5, 1)) +
+  labs(x = "Proportion of litter sired by last male", y = "No. of litters",
+       title = "Putative fresh sperm litters (by last male)") +
+  theme_bw() + theme(plot.title = element_text(size = 11),
+                      strip.background = element_rect(fill = "grey85", color = "grey40"),
+                      strip.text = element_text(face = "bold"),
+                      panel.border = element_rect(color = "grey40", fill = NA))
+# bottom: sperm storage, full width; null line matches C5's color
+p_bot <- ggplot(stor, aes(prop_last)) +
+  geom_histogram(binwidth = 0.1, boundary = 0, fill = "grey80", color = "grey50") +
+  geom_vline(xintercept = 1/6, color = mako5["C5"], linetype = "dashed", linewidth = 0.9) +
+  annotate("text", x = 1/6, y = Inf, label = sprintf("%.2f", 1/6),
+           color = mako5["C5"], vjust = 1.4, hjust = -0.12, size = 3) +
+  labs(x = "Proportion of litter sired by last male", y = "No. of litters",
+       title = "Putative stored sperm litters (last male = C5)") +
+  scale_x_continuous(breaks = c(0, 0.5, 1), limits = c(0, 1)) +
+  theme_bw() + theme(plot.title = element_text(size = 11),
+                      strip.background = element_rect(fill = "grey85", color = "grey40"),
+                      strip.text = element_text(face = "bold"),
+                      panel.border = element_rect(color = "grey40", fill = NA))
+(p_top / p_bot) + plot_layout(heights = c(1, 1.1)) +
+  plot_annotation(title = "Poecilia reticulata",
+    caption = "Dashed line indicates fair raffle expectation for each temporal category")
+```
