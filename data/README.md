@@ -8,8 +8,8 @@ scripts expect the following inputs:
 
 | File | Format | Used by |
 |------|--------|---------|
-| `0.4maf_sequoia.raw` | PLINK `.raw` (MAF-filtered, 0.4) | `hamming_exclusion_heterandria.R`, `sequoia_crosscheck.R` |
-| `merged_all_chrs_maf0.4.ped` | PLINK `.ped` (MAF-filtered, 0.4) | `hamming_exclusion_guppy.R` |
+| `0.4maf_sequoia.raw` | PLINK `.raw` (MAF-filtered > 0.1) | `hamming_exclusion_heterandria.R`, `sequoia_crosscheck.R` |
+| `merged_all_chrs_maf0.4.ped` | PLINK `.ped` (MAF-filtered > 0.1) | `hamming_exclusion_guppy.R` |
 
 ## Metadata / life-history files
 
